@@ -172,7 +172,9 @@ def save(entries, path=None):
 
         raw_slots = [str(x) for x in (raw.get("slots") or [])]
         if not raw_slots:
-            continue  # 배정이 없는 계정은 계획에 넣지 않는다
+            # 배정이 없는 계정은 계획에 넣지 않는다 — 체크했는데 빠지는 것이므로 알린다
+            warnings.append(f"{acct['name'] or user_id}: 배정 0건이라 계획에서 제외됨")
+            continue
 
         try:
             parsed = config.parse_slots(raw_slots, f"'{user_id}' 의 slots")

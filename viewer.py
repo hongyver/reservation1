@@ -1116,14 +1116,15 @@ function markDirty(on = true) {
 
 async function saveSchedule() {
   flushFocus();
+  // 체크된 0건 계정도 보낸다 — schedule.save() 가 계획에서 빼면서 경고로 알려 준다
   const entries = ACCOUNTS
-    .filter(a => selected.has(a.num) && a.reservations.length)
+    .filter(a => selected.has(a.num))
     .map(a => ({
       id: a.user_id,
       name: a.name,
       slots: a.reservations.map(r => `${r.date}:${r.hour}:${r.court}`),
     }));
-  if (!entries.length && !confirm('배정된 계정이 없습니다. 빈 계획으로 저장할까요?')) return;
+  if (!entries.some(e => e.slots.length) && !confirm('배정된 계정이 없습니다. 빈 계획으로 저장할까요?')) return;
 
   try {
     const resp = await fetch('/api/save-schedule', {
@@ -1319,23 +1320,55 @@ function buildPool(targetDays, pfx) {
 function assignPool(pool, accounts, perAcct) {
   // 하드 제약: 동일 날짜 금지 — 서버가 계정당 1일 1건만 허용하므로
   // 같은 계정에 같은 날짜가 배정되면 정각에 한 건은 반드시 실패한다
+  // 한 바퀴에 계정마다 1개씩 돌아가며 배정한다 — 풀이 모자라면 부족분이
+  // 뒤쪽 계정에 몰리지 않고 고르게 나뉜다. 순서를 섞어 매번 같은 사람이 불리하지 않게 한다.
   const used = new Array(pool.length).fill(false);
-  return accounts.map(a => {
-    const slots = [];
-    const assignedDates = new Set();
+  const state = new Map(accounts.map(a => [a.num, { slots: [], dates: new Set() }]));
+  const order = shuffle(accounts.slice());
 
-    for (let i = 0; i < pool.length && slots.length < perAcct; i++) {
-      if (used[i]) continue;
-      const s = pool[i];
-      if (!assignedDates.has(s.date)) {
-        slots.push(s);
-        assignedDates.add(s.date);
+  for (let round = 0; round < perAcct; round++) {
+    let progressed = false;
+    for (const a of order) {
+      const st = state.get(a.num);
+      for (let i = 0; i < pool.length; i++) {
+        if (used[i] || st.dates.has(pool[i].date)) continue;
+        st.slots.push(pool[i]);
+        st.dates.add(pool[i].date);
         used[i] = true;
+        progressed = true;
+        break;
       }
     }
+    if (!progressed) break;
+  }
 
-    return { account_num: a.num, slots };
-  });
+  // 보정: 남은 슬롯이 부족한 계정과 날짜가 겹쳐 못 들어간 경우, 다른 계정과 한 건을
+  // 맞바꿔 채운다 (B 가 남은 슬롯을 받고 자기 슬롯 하나를 A 에게 준다 — 같은 날짜 금지 유지)
+  for (let i = 0; i < pool.length; i++) {
+    if (used[i]) continue;
+    const s = pool[i];
+    swap:
+    for (const a of order) {
+      const A = state.get(a.num);
+      if (A.slots.length >= perAcct) continue;
+      if (!A.dates.has(s.date)) {   // 날짜가 안 겹치면 바로 넣는다
+        A.slots.push(s); A.dates.add(s.date); used[i] = true; break;
+      }
+      for (const b of order) {
+        const B = state.get(b.num);
+        if (b === a || B.dates.has(s.date)) continue;
+        const j = B.slots.findIndex(t => !A.dates.has(t.date));
+        if (j < 0) continue;
+        const t = B.slots[j];
+        B.slots[j] = s; B.dates.delete(t.date); B.dates.add(s.date);
+        A.slots.push(t); A.dates.add(t.date);
+        used[i] = true;
+        break swap;
+      }
+    }
+  }
+
+  return accounts.map(a => ({ account_num: a.num, slots: state.get(a.num).slots }));
 }
 
 /* ── 필요 수: 체크된 배치 날짜 수요 ── */
@@ -1395,6 +1428,15 @@ async function redistribute() {
   const demand     = checkedDemand();
   let msg = `${CY}년 ${CM}월 배치 선택일 ${targetDays.length}일\n풀 ${pool.length}개 슬롯 → 선택 계정 ${accts.length}개에 ${totalSlots}개 배정\n체크 해제된 계정은 이번 계획에서 빠집니다(0건). 계속?`;
   if (capacity < demand) msg = `⚠ 용량 부족: 선택일 수요 ${demand}개 > 예약인 ${accts.length}명 × 인당 ${perAcct}개 = ${capacity}개\n` + msg;
+  const short = assignments.filter(x => x.slots.length < perAcct);
+  if (capacity > pool.length || short.length) {
+    const names = short.map(x => {
+      const a = accts.find(y => y.num === x.account_num);
+      return `${(a && (a.name || a.user_id)) || x.account_num} ${x.slots.length}건`;
+    });
+    msg = `⚠ 슬롯 부족: 예약인 ${accts.length}명 × 인당 ${perAcct}개 = ${capacity}개 > 풀 ${pool.length}개\n` +
+          (names.length ? `인당 ${perAcct}개 미만 ${names.length}명: ${names.join(', ')}\n` : '') + msg;
+  }
   if (!confirm(msg)) return;
 
   // 5. 메모리에 반영 — 파일 저장은 [저장] 버튼에서 한 번에 한다.
