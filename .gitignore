@@ -63,3 +63,5 @@ logs/
 # Backup
 backup/
 
+*.p8
+reservation.json1
