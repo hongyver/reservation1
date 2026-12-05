@@ -15,7 +15,7 @@ hour   = 10
 minute = 0
 
 login_advance_minutes = 10   # 오픈 몇 분 전부터 로그인을 시작할지
-slots_per_account     = 4    # viewer.py 재배치 시 계정당 배정할 슬롯 수 (1~10)
+slots_per_account     = 2    # viewer.py 재배치 시 계정당 배정할 슬롯 수 (1~10)
 
 
 # ─── 사이트 상수 ─────────────────────────────────────────────────────────────
