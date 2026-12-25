@@ -66,6 +66,11 @@ LINUX_TERMINALS = [
     "rxvt",
 ]
 
+# iTerm2 는 이름("iTerm2")이 아니라 번들 ID 로 부른다. 앱 파일이 iTerm.app 이라
+# Launch Services 가 "iTerm2" 라는 이름을 못 찾는 환경이 있다 — 그러면 용어 사전을
+# 못 읽어 `create window` 에서 AppleScript 구문 오류(-2741)가 난다 (2026-12-25 실측).
+ITERM2_BUNDLE_ID = "com.googlecode.iterm2"
+
 # iTerm2 새 창은 non-login shell로 실행되어 기본 PATH 가
 # /usr/bin:/bin:/usr/sbin:/sbin 뿐이므로 Homebrew tmux 를 찾지 못한다.
 # 현재 환경에서 경로를 확정해 스크립트에 하드코딩한다.
@@ -295,7 +300,7 @@ def build_iterm2_split_applescript(acct_paths):
     p = [str(path) for path in acct_paths]
 
     lines = [
-        'tell application "iTerm2"',
+        f'tell application id "{ITERM2_BUNDLE_ID}"',
         '    activate',
         '    set w to (create window with default profile)',
         '    set s1 to current session of w',
@@ -383,7 +388,7 @@ def open_new_terminal(script_path, terminal_app, dry_run=False):
         path_str = str(script_path)
         if terminal_app == "iterm2":
             applescript = (
-                'tell application "iTerm2"\n'
+                f'tell application id "{ITERM2_BUNDLE_ID}"\n'
                 f'    create window with default profile command "bash {path_str}"\n'
                 'end tell'
             )
