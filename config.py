@@ -176,8 +176,9 @@ def _apply(doc):
     g["RESERVATION_DAY"] = int(_get(schedule, "day", "schedule"))
     g["RESERVATION_HOUR"] = int(_get(schedule, "hour", "schedule"))
     g["RESERVATION_MINUTE"] = int(_get(schedule, "minute", "schedule"))
-    g["LOGIN_ADVANCE_MINUTES"] = int(_get(schedule, "login_advance_minutes", "schedule"))
-    g["SLOTS_PER_ACCOUNT"] = int(_get(schedule, "slots_per_account", "schedule"))
+    # 로그인 선행 시간은 뷰어에서 수시로 바꾸는 값이라 reservation.json settings 에 있다.
+    # 여기 값은 기본값이다 — reserve.py 가 계획을 읽어 덮어쓰고, API 서버는 이 값을 쓴다.
+    g["LOGIN_ADVANCE_MINUTES"] = 10
 
     # ── HTTP / 재시도 ────────────────────────────────────────────────────
     net = _section(doc, "network")

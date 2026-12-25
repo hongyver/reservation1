@@ -311,7 +311,8 @@ def main():
     # 예약 계획 주입 — 로그인·검색은 예약이 없어도 되므로 건너뛴다
     if not (args.logincheck or args.search or args.search2):
         try:
-            entry = schedule.find_entry(config.USER_ID)
+            plan = schedule.load()
+            entry = schedule.find_entry(config.USER_ID, plan)
         except schedule.ScheduleError as e:
             print(f"[ERROR] {e}")
             sys.exit(1)
@@ -321,6 +322,7 @@ def main():
             print("  → python3 viewer.py 에서 이 계정을 체크해 예약을 배정하고 저장하세요.")
             sys.exit(1)
         config.RESERVATION_CONFIG = {"reservations": entry["slots"]}
+        config.LOGIN_ADVANCE_MINUTES = plan["settings"]["login_advance_minutes"]
 
     # --test: 항상 대관신청 직전에 멈춘다. 오픈 시각만 값 유무로 갈린다.
     #   값 없음 → 즉시 실행 (RESERVATION_DAY=0). 예약일이 아니어도 항상 동작한다

@@ -94,7 +94,8 @@ python3 main.py
   "entries": [
     { "no": 1, "id": "user1", "name": "홍길동",
       "slots": ["2026-09-05:8:3", "2026-09-06:8:3"] }
-  ]
+  ],
+  "settings": { "login_advance_minutes": 10, "slots_per_account": 4 }
 }
 ```
 
@@ -104,6 +105,12 @@ python3 main.py
 | `id` | 유일한 식별자. `accounts.txt`에서 비밀번호를 찾는 키 |
 | `name` | 사람이 읽기 위한 것. 로더는 무시한다 |
 | `slots` | `"날짜:시작시각:코트번호"` |
+| `settings` | 뷰어 헤더 숫자칸 값. 빠지면 기본값 (아래) |
+
+| `settings` 키 | 기본 | 범위 | 뜻 |
+|------|-----|-----|-----|
+| `login_advance_minutes` | 10 | 1~120 | 오픈 몇 분 전부터 로그인할지 |
+| `slots_per_account` | 4 | 1~10 | 뷰어 재배치 시 계정당 배정할 슬롯 수 |
 
 | 필드 | 형식 | 가능한 값 |
 |------|------|----------|
@@ -116,6 +123,9 @@ python3 main.py
 - **서버가 계정당 하루 1건만 허용한다.** 같은 날짜를 두 번 넣으면 저장 시 경고가 뜨고,
   정각에 한 건은 반드시 실패한다.
 - 저장 전 `reservation.json.bak.YYYYMMDD_HHMMSS`로 백업한다.
+- 헤더 숫자칸(로그인 시작 시점·계정당 배정 수)은 바꾸는 즉시 `settings`만 고쳐 쓴다.
+  `entries`·`generated_at`은 그대로이고 백업도 만들지 않는다.
+- **뷰어는 이 파일만 쓴다.** `config.toml`은 읽기만 한다.
 
 ### 실행 파라미터 — `config.toml`
 
@@ -128,9 +138,6 @@ python3 main.py
 day    = 25   # 매월 25일 (0이면 날짜 무관 즉시 실행)
 hour   = 10
 minute = 0
-
-login_advance_minutes = 10   # 오픈 몇 분 전부터 로그인할지
-slots_per_account     = 4    # 뷰어 재배치 시 계정당 배정할 슬롯 수
 ```
 
 | 상황 | 동작 |
@@ -277,8 +284,9 @@ python3 main.py --only 1-2 --browser --test        # 좁혀서
 - `reserve.py`: `--search`/`--search2` → `--logincheck` → `--test` → 실제 예약
 
 **CLI에 없고 `config.toml`에 있는 것**: 창당 계정 수(`[launcher] group_size`),
-오픈 시각(`[schedule]`), 로그인 선행 시간(`login_advance_minutes`).
-**CLI에 없고 `reservation.json`에 있는 것**: 누가 무엇을 예약할지 — `viewer.py`에서 정한다.
+오픈 시각(`[schedule]`).
+**CLI에 없고 `reservation.json`에 있는 것**: 누가 무엇을 예약할지, 로그인 선행 시간
+(`settings.login_advance_minutes`) — `viewer.py`에서 정한다.
 
 ### 다중 PC 분산
 
@@ -399,7 +407,7 @@ type logs\hongyver.log          # 다른 창에서 진행 확인
 python3 reserve.py --account user1 --test
 ```
 
-**`ModuleNotFoundError: No module named 'tomlkit'`**
+**`ModuleNotFoundError: No module named 'aiohttp'`**
 
 의존성이 설치되지 않은 것이다. **오류가 난 그 인터프리터에** 설치해야 한다 —
 Windows 에는 `python` 과 `python3` 가 서로 다른 파이썬인 경우가 흔하다

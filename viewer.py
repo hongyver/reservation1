@@ -3,7 +3,8 @@
 """
 테니스장 예약 현황 뷰어
 
-config.toml의 다중 계정 예약 정보를 달력 형태로 브라우저에 표시한다.
+accounts.txt 계정과 reservation.json 예약 계획을 달력 형태로 브라우저에 표시한다.
+쓰는 파일은 reservation.json 하나뿐이다 (config.toml 은 읽기만 한다).
   - 달력 그리드: 날짜 셀마다 코트(1-4) × 시간 미니 그리드
   - 왼쪽 패널: 계정 체크박스, PW 마스킹, 예약 건수
   - 중복 슬롯: 황색 + ⚠ 표시 + 툴팁
@@ -18,16 +19,13 @@ import sys
 import tempfile
 import threading
 import webbrowser
-from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import tomlkit
 
 import config
 import schedule
 
-CONFIG_PATH = config.CONFIG_FILE
 
 ACCOUNT_COLORS = [
     '#3B82F6', '#EF4444', '#10B981', '#F59E0B', '#8B5CF6',
@@ -38,15 +36,11 @@ ACCOUNT_COLORS = [
 ALL_COURTS = [1, 2, 3, 4]
 
 
-# ─── config.toml 업데이트 ────────────────────────────────────────────────────
+# ─── reservation.json 저장 ───────────────────────────────────────────────────
 
-# ThreadingHTTPServer 전환으로 동시 요청이 가능해져 config.toml 쓰기 경합을 막는다
-_CONFIG_LOCK = threading.Lock()
-
-
-def _load_doc():
-    """config.toml을 tomlkit 문서로 읽는다 (주석·서식 보존 편집용)."""
-    return tomlkit.parse(CONFIG_PATH.read_text(encoding="utf-8"))
+# ThreadingHTTPServer 라 동시 요청이 가능하다 — [저장]과 헤더 숫자칸 저장이
+# 같은 파일을 읽고-고쳐-쓰므로 서로 덮어쓰지 않게 막는다
+_PLAN_LOCK = threading.Lock()
 
 
 def save_schedule_entries(entries):
@@ -58,55 +52,17 @@ def save_schedule_entries(entries):
 
     Returns: (ok: bool, detail: dict|str)
     """
-    with _CONFIG_LOCK:
+    with _PLAN_LOCK:
         try:
             return schedule.save(entries)
         except (config.ConfigError, schedule.ScheduleError) as e:
             return False, str(e)
 
 
-def _update_config_int(section, key, value, lo, hi):
-    """config.toml의 정수 설정값을 교체한다.
-
-    Returns: (ok: bool, detail: int|str)
-    """
-    try:
-        value = int(value)
-    except (TypeError, ValueError):
-        return False, f"정수가 아님: {value!r}"
-    if not (lo <= value <= hi):
-        return False, f"허용 범위({lo}~{hi}) 초과: {value}"
-
-    with _CONFIG_LOCK:
-        if not CONFIG_PATH.exists():
-            return False, "config.toml 파일 없음"
-
-        doc = _load_doc()
-        if section not in doc:
-            return False, f"[{section}] 섹션 없음"
-        doc[section][key] = value
-
-        CONFIG_PATH.write_text(tomlkit.dumps(doc), encoding="utf-8")
-        return True, value
-
-
-def update_config_login_advance(minutes):
-    """config.toml의 [schedule] login_advance_minutes 값을 교체한다."""
-    return _update_config_int("schedule", "login_advance_minutes", minutes, 1, 120)
-
-
-def update_config_slots_per_account(count):
-    """config.toml의 [schedule] slots_per_account 값을 교체한다."""
-    return _update_config_int("schedule", "slots_per_account", count, 1, 10)
-
-
-def backup_config():
-    """config.toml을 타임스탬프 파일명으로 백업한다. (config.toml.bak.YYYYMMDD_HHMMSS)"""
-    if CONFIG_PATH.exists():
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        bak_path = CONFIG_PATH.parent / f"config.toml.bak.{ts}"
-        bak_path.write_text(CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8")
-        print(f"[viewer] config.toml 백업: {bak_path.name}")
+def save_setting(key, value):
+    """헤더 숫자칸 — reservation.json 의 settings 값 하나만 바꾼다."""
+    with _PLAN_LOCK:
+        return schedule.save_setting(key, value)
 
 
 # ─── HTTP API 서버 ────────────────────────────────────────────────────────────
@@ -114,17 +70,18 @@ def backup_config():
 # HTML을 HTTP로 서빙하기 위해 모듈 레벨에 보관
 # (file:// 프로토콜에서 fetch → CORS null-origin 차단 우회)
 # _HTML_CONTENT: 재빌드 실패 시 fallback용 시작 시점 스냅샷
-# _BUILD_PARAMS: do_GET이 매 요청마다 최신 config.toml로 재빌드할 때 쓰는 파라미터
+# _BUILD_PARAMS: do_GET이 매 요청마다 최신 파일로 재빌드할 때 쓰는 파라미터
 _HTML_CONTENT: str = ""
 _BUILD_PARAMS: dict = {}
 
 
 class _APIHandler(BaseHTTPRequestHandler):
-    """브라우저 → Python config.toml 업데이트를 처리하는 로컬 HTTP 핸들러.
+    """브라우저 → reservation.json 저장·조회를 처리하는 로컬 HTTP 핸들러.
 
     GET /          → HTML 페이지 서빙 (same-origin으로 CORS 완전 해소)
     POST /api/save-schedule → reservation.json 전체 교체 ([저장] 버튼)
     POST /api/report        → 계획 vs 계정별 실제 대관 내역 대조 ([Report] 버튼)
+    POST /api/save-login-advance / save-slots-per-account → reservation.json settings
     """
 
     def log_message(self, *_):
@@ -142,7 +99,7 @@ class _APIHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path in ("/", "/index.html"):
-            # 매 요청마다 최신 config.toml 기준으로 재빌드 → refresh 시 변경값 반영.
+            # 매 요청마다 최신 파일 기준으로 재빌드 → refresh 시 변경값 반영.
             # config validation 예외 시 시작 시점 스냅샷(_HTML_CONTENT)으로 폴백.
             try:
                 html = build_html(
@@ -217,7 +174,7 @@ class _APIHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/save-login-advance":
             length = int(self.headers.get("Content-Length", 0))
             body   = json.loads(self.rfile.read(length))
-            ok, detail = update_config_login_advance(body.get("minutes"))
+            ok, detail = save_setting("login_advance_minutes", body.get("minutes"))
             payload = json.dumps({"ok": ok, "detail": detail}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -229,7 +186,7 @@ class _APIHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/save-slots-per-account":
             length = int(self.headers.get("Content-Length", 0))
             body   = json.loads(self.rfile.read(length))
-            ok, detail = update_config_slots_per_account(body.get("count"))
+            ok, detail = save_setting("slots_per_account", body.get("count"))
             payload = json.dumps({"ok": ok, "detail": detail}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -290,12 +247,12 @@ def load_data():
 
 
 def load_settings():
-    """config.toml에서 실행 설정값을 로드한다 (헤더 표시용)."""
-    config.reload()
-    return {
-        "login_advance_minutes": config.LOGIN_ADVANCE_MINUTES,
-        "slots_per_account":     config.SLOTS_PER_ACCOUNT,
-    }
+    """reservation.json settings 를 로드한다 (헤더 표시용). 없거나 깨졌으면 기본값."""
+    try:
+        return schedule.load_settings()
+    except schedule.ScheduleError as e:
+        print(f"[viewer] {e} — 헤더는 기본값으로 표시합니다.")
+        return dict(schedule.DEFAULT_SETTINGS)
 
 
 def load_holidays(years):
@@ -754,7 +711,7 @@ let CY, CM;
 const ALL_HOURS = [6, 8, 10, 12, 14, 16, 18, 20]; // config.py AVAILABLE_HOURS와 동일
 let focusedAcct = null;   // 포커스(반전)된 계정 번호
 let checkedSlots = new Set(); // 체크된 슬롯 키 "날짜:시간:코트"
-let dispatchDays = new Set();      // 배치 모드 선택 날짜 "YYYY-MM-DD" — 재배치(config.toml)에만 사용
+let dispatchDays = new Set();      // 배치 모드 선택 날짜 "YYYY-MM-DD" — 재배치에만 사용
 let searchDays = new Set();        // 검색 모드 선택 날짜 "YYYY-MM-DD" — 빈자리 검색에만 사용
 let selMode = 'dispatch';          // 날짜 체크박스가 편집하는 대상: 'dispatch' | 'search'
 let initializedMonths = new Set(); // 기본 선택(토·일·공휴일)을 마친 월 "YYYY-MM"
@@ -1418,7 +1375,7 @@ async function redistribute() {
   shuffle(sec8); shuffle(sec6); shuffle(sec10);
   const pool = [...sec8, ...sec6, ...sec10];
 
-  // 3. 계정당 N개 배정 (헤더 입력값, config.toml [schedule] slots_per_account)
+  // 3. 계정당 N개 배정 (헤더 입력값, reservation.json settings.slots_per_account)
   const perAcct = parseInt(document.getElementById('slotsPer').value, 10) || 4;
   const assignments = assignPool(pool, accts, perAcct);
 
@@ -1651,7 +1608,6 @@ const HOLIDAYS = new Set({holidays_json});
 # ─── 진입점 ───────────────────────────────────────────────────────────────────
 
 def main():
-    backup_config()
     accounts = load_data()
 
     if not accounts:
@@ -1671,7 +1627,7 @@ def main():
     global _HTML_CONTENT, _BUILD_PARAMS
     settings = load_settings()
     _, api_port = start_api_server()
-    # do_GET이 매 요청마다 최신 config.toml로 재빌드할 때 재사용하는 파라미터
+    # do_GET이 매 요청마다 최신 파일로 재빌드할 때 재사용하는 파라미터
     _BUILD_PARAMS = {
         "init_year": init_year,
         "init_month": init_month,

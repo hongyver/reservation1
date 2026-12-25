@@ -10,4 +10,3 @@ webdriver-manager>=4.0.0
 
 # 예약 현황 뷰어
 holidays>=0.100     # 공휴일 수요 계산
-tomlkit>=0.13.0     # config.toml 주석 보존 저장 (읽기는 표준 tomllib)

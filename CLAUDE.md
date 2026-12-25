@@ -65,7 +65,7 @@ api-server/          # API 서버 일습 (Flask + Docker). 공유 모듈은 루�
   api_server.py      #   Flask API 서버 (n8n / 외부 호출용)
   Dockerfile         #   빌드 컨텍스트는 레포 루트 (config.py·reservation_* 필요)
   docker-compose.yml #   context: .. / dockerfile: api-server/Dockerfile
-viewer.py            # 예약 현황 달력 뷰어 (HTTP 서버 내장, tomlkit으로 config.toml 저장)
+viewer.py            # 예약 현황 달력 뷰어 (HTTP 서버 내장, reservation.json 만 쓴다)
 ```
 
 ### 예약 실행 흐름 (`reservation_async.py`)
@@ -226,15 +226,17 @@ C4: 14시→100 — 코트×시간대별 고정값이나 하드코딩하지 않�
 > 행을 그냥 지워도 안전하다.
 
 - `config.py`는 로더일 뿐이다. `tomllib`으로 읽어 기존 상수 이름 그대로 노출하고,
-  `config.reload()`로 다시 읽는다 (viewer.py 저장 직후 사용).
+  `config.reload()`로 다시 읽는다.
 - `config.toml`에는 비밀이 없어 커밋한다. `accounts.txt`·`reservation.json`은 `.gitignore` 대상.
-- 읽기는 표준 `tomllib`(3.11+), 쓰기는 `tomlkit`(주석·서식 보존)으로 역할을 나눈다.
+- **`config.toml`을 코드로 쓰는 곳은 없다.** 읽기는 표준 `tomllib`(3.11+)뿐이다.
+  뷰어에서 수시로 바꾸는 값은 `reservation.json`의 `settings`로 옮겼다
+  (커밋 대상 파일이 뷰어 조작마다 바뀌어 `git status`가 늘 더러워졌기 때문).
 
 ### 섹션 구성
 
 | 섹션 | 담는 것 | 노출되는 상수 |
 |------|---------|--------------|
-| `[schedule]` | `day`·`hour`·`minute`, `login_advance_minutes`, `slots_per_account` | `RESERVATION_DAY`·`RESERVATION_HOUR`·`RESERVATION_MINUTE`, `LOGIN_ADVANCE_MINUTES`, `SLOTS_PER_ACCOUNT` |
+| `[schedule]` | `day`·`hour`·`minute` | `RESERVATION_DAY`·`RESERVATION_HOUR`·`RESERVATION_MINUTE` |
 | `[site]` | URL, `all_courts`, `available_hours`, `search_default_hours`, `[site.court_value_map]` | `MAIN_URL`, `TENNIS_RESERVATION_URL`, `ALL_COURTS`, `AVAILABLE_HOURS`, `SEARCH_DEFAULT_HOURS`, `COURT_VALUE_MAP` |
 | `[network]` | 동시성·타임아웃·재시도·지터 | `MAX_CONCURRENT`, `CONNECTION_TIMEOUT`, `READ_TIMEOUT`, `MAX_RETRIES`, `SUBMIT_MAX_ATTEMPTS`, `CRITICAL_MAX_RETRIES`, `RETRY_BACKOFF_*`, `FIRE_JITTER_MS`, `SESSION_*` |
 | `[browser]` | Selenium 모드 | `HEADLESS`, `PAGE_LOAD_TIMEOUT`, `ELEMENT_WAIT_TIMEOUT` |
@@ -254,8 +256,15 @@ C4: 14시→100 — 코트×시간대별 고정값이나 하드코딩하지 않�
 ```json
 { "version": 1, "generated_at": "...",
   "entries": [ {"no": 1, "id": "user1", "name": "홍길동",
-                "slots": ["2026-09-05:8:3"]} ] }
+                "slots": ["2026-09-05:8:3"]} ],
+  "settings": {"login_advance_minutes": 10, "slots_per_account": 4} }
 ```
+
+- `settings`는 뷰어 헤더 숫자칸 값이다. 키가 빠지면 `schedule.DEFAULT_SETTINGS`,
+  범위 밖이면 `ScheduleError` (`SETTING_RANGES`). `schedule.save()`는 기존
+  `settings`를 그대로 옮기고, `schedule.save_setting()`은 `settings`만 고친다.
+- `login_advance_minutes`는 `reserve.py`가 계획을 읽은 뒤 `config.LOGIN_ADVANCE_MINUTES`에
+  주입한다. `config.py`의 값(10)은 기본값이고, 계획을 읽지 않는 API 서버가 그대로 쓴다.
 
 - **아이디가 유일한 식별자다.** `accounts.txt` 행 번호는 표시 순서일 뿐이다.
 - `no`는 저장할 때마다 1부터 재부여하는 일련번호로, `main.py --only`가 쓴다.
@@ -450,7 +459,7 @@ python3 viewer.py 2026 7   # 특정 월 지정
 
 - **달력 뷰**: 월별 날짜 셀 × 코트(C1~C4) × 시간(06~20) 미니 그리드
 - **계정 포커스**: 왼쪽 ID 카드 클릭 → 반전 표시 + 해당 계정 예약 체크 상태로 로드
-- **실시간 저장**: 슬롯 클릭 → 즉시 `POST /api/save-slots` → `config.toml` 업데이트
+- **명시적 저장**: [💾 저장] → `POST /api/save-schedule` → `reservation.json` 전체 교체
 - **중복 표시**: 같은 슬롯에 여러 계정 예약 시 황색 ⚠ 표시 + 툴팁
 - **PW 마스킹**: 👁 버튼으로 토글
 - **체크 = 이번 계획 포함.** 해제하면 그 계정은 사이드바 0건·달력 미표시가 되고
@@ -458,7 +467,7 @@ python3 viewer.py 2026 7   # 특정 월 지정
   사이드바 건수는 **저장했을 때 파일에 들어갈 건수**를 보여준다 (`planCount`).
 - **재배치** (배치 모드): 체크된 날짜(기본 토·일·공휴일)의 슬롯 풀을 **선택된 계정**에 계정당 N개씩 자동 배정
   - 미선택 계정은 계획에서 빠지므로 슬롯을 점유하지 않는다 — 풀은 대상 날짜의 전체 슬롯이다
-  - 계정당 개수는 헤더의 "👤 계정당 N개 배정" 입력으로 조정 (`config.toml`의 `[schedule] slots_per_account`에 저장, 기본 4)
+  - 계정당 개수는 헤더의 "👤 계정당 N개 배정" 입력으로 조정 (`reservation.json`의 `settings.slots_per_account`에 저장, 기본 4)
   - 하드 제약: 동일 날짜 금지 (서버가 계정당 1일 1건만 허용하므로 같은 날짜 2건은 정각에 반드시 1건 실패)
 - **가능/필요 카운터** (헤더): 가능(선택 계정 수 × 계정당 배정 수) / 필요(체크된 배치 날짜 수요)를 실시간 표시, 부족 시 빨간색 강조
   - 필요 수 = 체크된 배치 날짜별 합: 토 7(6시 3+8시 3+10시 1), 그 외 — 일·평일·공휴일 — 8(6시 3+8시 4+10시 1)
@@ -477,26 +486,22 @@ python3 viewer.py 2026 7   # 특정 월 지정
     "이 PC에 로그 없음" (다른 PC에서 돌린 계정). 로그는 `fire_ts` 가 `[schedule]`
     오픈 시각(N일 HH:MM)인 것만 쓴다 — `--test` 기록이 같은 파일 형식으로 섞여 있어서다
   - 미저장 편집은 대조에 들어가지 않는다 (토스트에 경고)
-- **헤더 설정**: 로그인 시작 시점(분)·계정당 배정 개수 입력 → 변경 즉시 `config.toml`에 저장
+- **헤더 설정**: 로그인 시작 시점(분)·계정당 배정 개수 입력 → 변경 즉시 `reservation.json` `settings`에 저장
 
 ### 내장 HTTP 서버
 
 `viewer.py`는 Python 내장 `http.server`로 로컬 HTTP 서버를 실행한다.
 
-- `GET /` → HTML 페이지 서빙 (same-origin, CORS 없음, 매 요청마다 최신 `config.toml`로 재빌드)
-- `POST /api/save-slots` → 해당 계정의 `reservations` 배열 교체 (날짜→시간→코트 정렬)
-  - 저장 후 최신 accounts JSON 반환 → 브라우저 `ACCOUNTS` in-place 갱신
-- `POST /api/redistribute` → 재배치 결과 일괄 저장 (전달된 계정만 예약 교체)
-  - 저장 전 `config.toml.bak.YYYYMMDD_HHMMSS` 자동 백업 (뷰어 시작 시에도 1회)
+- `GET /` → HTML 페이지 서빙 (same-origin, CORS 없음, 매 요청마다 최신 파일로 재빌드)
+- `POST /api/save-schedule` → `reservation.json` 전체 교체 (`schedule.save()`, 저장 전 `.bak.YYYYMMDD_HHMMSS` 백업)
 - `POST /api/search` → 날짜별 빈자리 조회 (사이트 실시간 조회)
 - `POST /api/report` → 계획 vs 실제 대관 내역 대조 (`check_actual_reservations()`, 읽기 전용)
-- `POST /api/save-login-advance` → `[schedule] login_advance_minutes` 저장
-- `POST /api/save-slots-per-account` → `[schedule] slots_per_account` 저장
+- `POST /api/save-login-advance` → `settings.login_advance_minutes` 저장
+- `POST /api/save-slots-per-account` → `settings.slots_per_account` 저장
 
-쓰기는 전부 `tomlkit`으로 파싱 → 값만 교체 → dump 한다. 기존 키의 값만
-갈아끼우므로 주석·정렬·섹션 순서가 그대로 남는다 (`tomlkit`은 AoT 항목에
-**새 서브테이블**을 추가할 때만 주변 주석이 밀리는 알려진 버그가 있는데,
-뷰어는 그 경로를 쓰지 않는다).
+**뷰어가 쓰는 파일은 `reservation.json` 하나다.** 모든 쓰기는 `_PLAN_LOCK` 아래에서
+`schedule.save()` / `schedule.save_setting()`을 거친다 (ThreadingHTTPServer 라 두 쓰기가
+같은 파일을 읽고-고쳐-쓰다 서로 덮어쓰지 않도록). `config.toml`은 읽기만 한다.
 
 포트: 8765~8799 범위에서 사용 가능한 포트 자동 탐색.
 
